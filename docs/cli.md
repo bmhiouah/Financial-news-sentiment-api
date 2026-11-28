@@ -1,19 +1,38 @@
 # CLI
 
 After `pip install -e .` (or inside the container) the CLI is installed as
-`financial-sentiment`. From a plain source checkout, `scripts/main.py` runs the
-same `financial_sentiment.cli:main` function without an editable install; it uses
-the shared `scripts/_bootstrap.py` path helper, like the other scripts.
+`financial-sentiment` with subcommands. From a plain source checkout the
+`scripts/` launchers call the same command modules via `scripts/_bootstrap.py`.
 
 ```bash
-python scripts/main.py --symbols AAPL GOOGL --start-date 2026-07-01 --end-date 2026-08-28 --analyze
-python scripts/main.py --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze --source openbb
-python scripts/main.py --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze \
+# pipeline run
+financial-sentiment run --symbols AAPL GOOGL --start-date 2026-07-01 --end-date 2026-08-28 --analyze
+financial-sentiment run --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze --source openbb
+financial-sentiment run --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze \
     --source finnhub --finnhub-sources CNBC Reuters
 
-# installed entry point (identical CLI)
+# legacy flat flags (still accepted)
 financial-sentiment --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze
+python scripts/main.py --symbols AAPL --start-date 2026-07-01 --end-date 2026-08-28 --analyze
+
+# other ops
+financial-sentiment serve
+financial-sentiment pg start
+financial-sentiment score-llm --limit 500
+financial-sentiment recompute-returns AAPL MSFT
+financial-sentiment backfill-equities --exchanges XNAS
 ```
+
+| Subcommand | Meaning |
+|---|---|
+| `run` | fetch news/prices; `--analyze` runs FinBERT |
+| `serve` | start the FastAPI UI/API |
+| `pg` | manage the bundled local PostgreSQL |
+| `score-llm` | Groq LLM sentiment backfill |
+| `recompute-returns` | rebuild forward returns from stored closes |
+| `backfill-equities` | populate the equities universe |
+
+### `run` flags
 
 | Flag | Meaning |
 |---|---|
@@ -31,8 +50,8 @@ Before every API call the pipeline checks what is already stored:
 - **prices** are skipped when the stored range covers the requested window
   (`--force-refresh` overrides this).
 - **news** is always re-fetched (no provider guarantees it returned everything)
-  but de-duplicated by URL *before* scoring, so a repeat run costs API calls and
-  no FinBERT work.
+  but de-duplicated by URL (or date\|headline when URL is empty) *before*
+  scoring, so a repeat run costs API calls and no FinBERT work.
 
 Finnhub also paginates backwards automatically: its free tier caps a response at
 ~250 items, so the provider walks the end date backwards until a short page
@@ -48,12 +67,6 @@ results = Pipeline.default().run(
     symbols=["AAPL", "MSFT"],
     start=datetime(2026, 7, 1),
     end=datetime(2026, 8, 28),
-    sources=("openbb", "finnhub"),
-    finnhub_sources=None,   # None = every publisher, or ["CNBC"]
     analyze=True,
-    force_refresh=False,
 )
 ```
-
-See [Architecture](architecture.md) for the module layout and
-[API & web UI](api.md) for the HTTP equivalents.

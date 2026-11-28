@@ -11,12 +11,23 @@ from typing import Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 import psycopg
 
 from .config import SETTINGS
-from .domain import Coverage, Equity, NewsItem, PriceBar
+from .domain import Coverage, Equity, NewsItem, PriceBar, add_forward_returns
+
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:  # optional dependency; fall back to per-call connects
+    ConnectionPool = None  # type: ignore[misc, assignment]
 
 NEWS_TABLE = "news"
 FINNHUB_TABLE = "finnhub_news"
 PRICES_TABLE = "prices"
 EQUITIES_TABLE = "equities"
+
+# Only these names may be interpolated into SQL identifiers.
+_ALLOWED_TABLES = frozenset({NEWS_TABLE, FINNHUB_TABLE, PRICES_TABLE, EQUITIES_TABLE})
+
+# Process-wide pool, keyed by DSN. Lazily opened on first Repository use.
+_POOLS: dict = {}
 
 _NEWS_COLUMNS = (
     "symbol", "date", "headline", "text", "source", "url",
@@ -83,16 +94,49 @@ def _sql_columns(columns: Sequence[str], prefix: str = "") -> str:
     return ", ".join(f"{prefix}{c}" for c in columns)
 
 
+def _validate_table(table: str) -> str:
+    if table not in _ALLOWED_TABLES:
+        raise ValueError(f"Refusing unknown table name: {table!r}")
+    return table
+
+
+def _get_pool(database_url: str):
+    if ConnectionPool is None:
+        return None
+    pool = _POOLS.get(database_url)
+    if pool is None:
+        pool = ConnectionPool(
+            conninfo=database_url,
+            min_size=1,
+            max_size=8,
+            kwargs={"autocommit": False},
+            open=True,
+        )
+        _POOLS[database_url] = pool
+    return pool
+
+
 class Repository:
     """Thin psycopg wrapper exposing typed methods over the domain objects."""
 
-    def __init__(self, database_url: Optional[str] = None) -> None:
+    def __init__(self, database_url: Optional[str] = None,
+                 use_pool: bool = True) -> None:
         self.database_url = database_url or SETTINGS.database_url
+        self.use_pool = use_pool and ConnectionPool is not None
 
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
-        with psycopg.connect(self.database_url) as conn:
-            yield conn
+        if self.use_pool:
+            with _get_pool(self.database_url).connection() as conn:
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+        else:
+            with psycopg.connect(self.database_url) as conn:
+                yield conn
 
     # ---- schema ----
 
@@ -105,6 +149,10 @@ class Repository:
                 cur.execute(
                     f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_symbol_url "
                     f"ON {table}(symbol, url)"
+                )
+                cur.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{table}_symbol_date "
+                    f"ON {table}(symbol, date)"
                 )
             cur.execute(_PRICES_SCHEMA)
             cur.execute(
@@ -122,6 +170,7 @@ class Repository:
     def save_news(self, items: Iterable[NewsItem],
                   table: str = NEWS_TABLE) -> int:
         """Insert articles, skipping ones already stored for their symbol."""
+        table = _validate_table(table)
         rows = [
             (
                 i.symbol, i.date, i.headline, i.text, i.source, i.url,
@@ -149,6 +198,7 @@ class Repository:
         Lets the pipeline skip re-scoring articles it already has, which keeps
         re-fetching the same window cheap.
         """
+        table = _validate_table(table)
         urls = [u for u in urls if u]
         if not urls:
             return set()
@@ -166,16 +216,81 @@ class Repository:
                 found.update(row[0] for row in rows)
         return found
 
+    def existing_news_keys(self, symbol: str, table: str,
+                           keys: Sequence[str]) -> Set[str]:
+        """Subset of ``news_key`` values already stored for empty-URL rows.
+
+        Keys use the same fallback identity as ``domain.news_key``:
+        ``date|headline`` (headline lowercased/stripped). Used so articles
+        without a URL are not re-scored on every pipeline run.
+        """
+        table = _validate_table(table)
+        keys = [k for k in keys if k]
+        if not keys:
+            return set()
+        found: Set[str] = set()
+        with self.connection() as conn:
+            cur = conn.cursor()
+            rows = cur.execute(
+                f"SELECT date, headline FROM {table} "
+                f"WHERE symbol = %s AND (url IS NULL OR url = '')",
+                (symbol,),
+            ).fetchall()
+        stored = {
+            f"{(date or '')}|{(headline or '').strip().lower()}"
+            for date, headline in rows
+        }
+        for key in keys:
+            if key in stored:
+                found.add(key)
+        return found
+
     def fetch_news(self, with_sentiment_only: bool = True,
-                   table: str = NEWS_TABLE) -> List[NewsItem]:
+                   table: str = NEWS_TABLE,
+                   symbol: Optional[str] = None,
+                   symbols: Optional[Sequence[str]] = None) -> List[NewsItem]:
+        """Load news rows, optionally filtered by one or more symbols."""
+        table = _validate_table(table)
         sql = f"SELECT {_sql_columns(_NEWS_COLUMNS)} FROM {table}"
+        clauses: List[str] = []
+        params: list = []
+        if with_sentiment_only:
+            clauses.append("finbert_score IS NOT NULL")
+        if symbol:
+            clauses.append("symbol = %s")
+            params.append(symbol)
+        elif symbols:
+            placeholders = ", ".join(["%s"] * len(symbols))
+            clauses.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        with self.connection() as conn:
+            return [NewsItem(*row) for row in
+                    conn.cursor().execute(sql, params).fetchall()]
+
+    def news_symbols(self, with_sentiment_only: bool = True,
+                     table: str = NEWS_TABLE) -> Set[str]:
+        """Distinct symbols present in a news table."""
+        table = _validate_table(table)
+        sql = f"SELECT DISTINCT symbol FROM {table} WHERE symbol IS NOT NULL"
+        if with_sentiment_only:
+            sql += " AND finbert_score IS NOT NULL"
+        with self.connection() as conn:
+            return {row[0] for row in conn.cursor().execute(sql).fetchall()}
+
+    def count_news(self, with_sentiment_only: bool = False,
+                   table: str = NEWS_TABLE) -> int:
+        table = _validate_table(table)
+        sql = f"SELECT COUNT(*) FROM {table}"
         if with_sentiment_only:
             sql += " WHERE finbert_score IS NOT NULL"
         with self.connection() as conn:
-            return [NewsItem(*row) for row in conn.cursor().execute(sql).fetchall()]
+            return conn.cursor().execute(sql).fetchone()[0]
 
     def fetch_unscored_news(self, table: str = NEWS_TABLE) -> List[NewsItem]:
         """Rows that have a headline but no FinBERT score yet."""
+        table = _validate_table(table)
         sql = (
             f"SELECT {_sql_columns(_NEWS_COLUMNS)} FROM {table} "
             f"WHERE finbert_score IS NULL AND headline IS NOT NULL AND headline != ''"
@@ -185,6 +300,7 @@ class Repository:
 
     def fetch_pending_llm(self, table: str = NEWS_TABLE) -> List[NewsItem]:
         """Rows that have a headline but no LLM score yet."""
+        table = _validate_table(table)
         sql = (
             f"SELECT {_sql_columns(_NEWS_COLUMNS)} FROM {table} "
             f"WHERE llm_score IS NULL AND headline IS NOT NULL AND headline != ''"
@@ -195,6 +311,7 @@ class Repository:
     def update_sentiment(self, items: List[NewsItem],
                          table: str = FINNHUB_TABLE) -> int:
         """Bulk-update FinBERT columns by URL."""
+        table = _validate_table(table)
         return self._executemany(
             f"UPDATE {table} SET sentiment_label=%s, confidence=%s, finbert_score=%s "
             f"WHERE url=%s",
@@ -204,6 +321,7 @@ class Repository:
     def update_llm_scores(self, items: List[NewsItem],
                           table: str = NEWS_TABLE) -> int:
         """Bulk-update the llm_* columns by URL."""
+        table = _validate_table(table)
         return self._executemany(
             f"UPDATE {table} SET llm_label=%s, llm_positive=%s, llm_negative=%s, "
             f"llm_neutral=%s, llm_score=%s WHERE url=%s",
@@ -248,20 +366,27 @@ class Repository:
     # ---- prices ----
 
     def save_prices(self, bars: Iterable[PriceBar]) -> int:
+        """Upsert OHLCV bars, then recompute forward returns from full history.
+
+        Returns on a freshly fetched window are incomplete at the tail (no
+        future close yet in *that* batch). Recomputing from every stored close
+        for the touched symbols avoids overwriting good returns with NULLs and
+        fills gaps once later bars arrive.
+        """
+        bar_list = list(bars)
+        if not bar_list:
+            return 0
+        # Persist OHLCV only here; return columns are rewritten just below.
         rows = [
             (
                 b.symbol, b.date, b.open, b.high, b.low, b.close, b.volume,
-                b.daily_return, b.weekly_return, b.monthly_return,
+                None, None, None,
             )
-            for b in bars
+            for b in bar_list
         ]
-        if not rows:
-            return 0
-        # Upsert, not DO NOTHING: a provider can correct a bar after the fact,
-        # and the return columns are derived from the closes, so they have to be
-        # rewritten together with the OHLC they depend on.
         updates = ", ".join(
-            f"{c}=EXCLUDED.{c}" for c in _PRICES_COLUMNS if c not in ("symbol", "date")
+            f"{c}=EXCLUDED.{c}"
+            for c in ("open", "high", "low", "close", "volume")
         )
         sql = (
             f"INSERT INTO {PRICES_TABLE} ({_sql_columns(_PRICES_COLUMNS)}) "
@@ -271,18 +396,50 @@ class Repository:
         with self.connection() as conn:
             cur = conn.cursor()
             cur.executemany(sql, rows)
-            return cur.rowcount
+            written = cur.rowcount
 
-    def fetch_prices(self, symbol: Optional[str] = None) -> List[PriceBar]:
+        symbols = sorted({b.symbol for b in bar_list if b.symbol})
+        for symbol in symbols:
+            self.recompute_returns_for_symbol(symbol)
+        return written
+
+    def recompute_returns_for_symbol(self, symbol: str) -> int:
+        """Rewrite forward returns for one symbol from its stored closes."""
+        bars = self.fetch_prices(symbol=symbol)
+        if not bars:
+            return 0
+        return self.update_returns(add_forward_returns(bars))
+
+    def fetch_prices(self, symbol: Optional[str] = None,
+                     symbols: Optional[Sequence[str]] = None) -> List[PriceBar]:
         sql = f"SELECT {_sql_columns(_PRICES_COLUMNS)} FROM {PRICES_TABLE}"
-        params: tuple = ()
+        params: list = []
         if symbol:
             sql += " WHERE symbol = %s"
-            params = (symbol,)
+            params.append(symbol)
+        elif symbols:
+            placeholders = ", ".join(["%s"] * len(symbols))
+            sql += f" WHERE symbol IN ({placeholders})"
+            params.extend(symbols)
         with self.connection() as conn:
             rows = conn.cursor().execute(sql + " ORDER BY symbol, date",
                                          params).fetchall()
         return [PriceBar(*row) for row in rows]
+
+    def price_symbols(self) -> Set[str]:
+        with self.connection() as conn:
+            return {
+                row[0] for row in conn.cursor().execute(
+                    f"SELECT DISTINCT symbol FROM {PRICES_TABLE} "
+                    f"WHERE symbol IS NOT NULL"
+                ).fetchall()
+            }
+
+    def count_prices(self) -> int:
+        with self.connection() as conn:
+            return conn.cursor().execute(
+                f"SELECT COUNT(*) FROM {PRICES_TABLE}"
+            ).fetchone()[0]
 
     def update_returns(self, bars: Iterable[PriceBar]) -> int:
         """Rewrite only the three return columns, keyed by (symbol, date).
@@ -310,6 +467,7 @@ class Repository:
         always summarised over their full history so the caller can tell whether
         the stored range covers the requested one.
         """
+        table = _validate_table(table)
         with self.connection() as conn:
             cur = conn.cursor()
             row = cur.execute(
@@ -317,11 +475,10 @@ class Repository:
                 f"WHERE symbol = %s AND date IS NOT NULL",
                 (symbol,),
             ).fetchone()
-        coverage = Coverage(symbol=symbol, table=table, n_rows=row[0] or 0,
-                            min_date=row[1], max_date=row[2])
-        if start and end and table != PRICES_TABLE:
-            with self.connection() as conn:
-                coverage.n_rows = conn.cursor().execute(
+            coverage = Coverage(symbol=symbol, table=table, n_rows=row[0] or 0,
+                                min_date=row[1], max_date=row[2])
+            if start and end and table != PRICES_TABLE:
+                coverage.n_rows = cur.execute(
                     f"SELECT COUNT(*) FROM {table} "
                     f"WHERE symbol = %s AND date BETWEEN %s AND %s",
                     (symbol, start, end),

@@ -61,9 +61,7 @@ def _is_number(value) -> bool:
 @router.get("/available-symbols", response_model=AvailableSymbols)
 def available_symbols(repo: Repository = Depends(get_repository)) -> AvailableSymbols:
     """Symbols having BOTH at least one price bar and at least one scored news row."""
-    news_symbols = {n.symbol for n in repo.fetch_news(with_sentiment_only=True)}
-    price_symbols = {p.symbol for p in repo.fetch_prices()}
-    common = sorted(price_symbols & news_symbols)
+    common = sorted(repo.price_symbols() & repo.news_symbols(with_sentiment_only=True))
     return AvailableSymbols(symbols=common, count=len(common))
 
 
@@ -74,8 +72,8 @@ def date_range(
 ) -> DateRange:
     """Min/max dates available across prices + news, optionally for a single symbol."""
     dates = [p.date for p in repo.fetch_prices(symbol=symbol) if p.date]
-    dates += [n.date for n in repo.fetch_news(with_sentiment_only=False)
-              if n.date and (symbol is None or n.symbol == symbol)]
+    dates += [n.date for n in repo.fetch_news(with_sentiment_only=False, symbol=symbol)
+              if n.date]
     # Some legacy rows carry a full timestamp; keep only clean YYYY-MM-DD prefixes.
     clean = [d[:10] for d in dates if len(d) >= 10 and d[:10].count("-") == 2]
     if not clean:
@@ -107,16 +105,18 @@ def price_sentiment(
     repo: Repository = Depends(get_repository),
 ) -> List[PriceSentimentSeries]:
     """Price line + daily sentiment markers (one series per symbol)."""
-    news = repo.fetch_news(with_sentiment_only=False)
+    news = repo.fetch_news(with_sentiment_only=False, symbols=symbols)
+    news_by_symbol: Dict[str, List] = defaultdict(list)
+    for item in news:
+        news_by_symbol[item.symbol].append(item)
     out: List[PriceSentimentSeries] = []
     for sym in symbols:
         prices = repo.fetch_prices(symbol=sym)
         if not prices:
             continue
         news_by_date: Dict[str, List] = defaultdict(list)
-        for item in news:
-            if item.symbol == sym:
-                news_by_date[item.date].append(item)
+        for item in news_by_symbol.get(sym, []):
+            news_by_date[item.date].append(item)
 
         points: List[PriceSentimentPoint] = []
         for price in prices:
@@ -147,10 +147,9 @@ def finbert_vs_llm(
 ) -> FinBertVsLlmResponse:
     """Scatter comparison of FinBERT vs LLM sentiment on the same headlines."""
     rows = [
-        n for n in repo.fetch_news(with_sentiment_only=False)
-        if n.finbert_score not in (None, 0)
+        n for n in repo.fetch_news(with_sentiment_only=False, symbol=symbol)
+        if n.finbert_score is not None
         and n.llm_score is not None
-        and (symbol is None or n.symbol == symbol)
     ][:limit]
 
     points = [
@@ -186,7 +185,7 @@ def _distribution_for_symbol(symbol: str, return_type: str,
     for bar in prices:
         score = daily_sentiment.get((symbol, bar.date))
         rval = getattr(bar, f"{return_type}_return", None)
-        if not score or not _is_number(rval) or rval <= -1:
+        if score is None or not _is_number(rval) or rval <= -1:
             continue
         observations.append((score, math.log1p(rval)))
     if len(observations) < 4:
@@ -219,7 +218,7 @@ def _distribution_for_symbol(symbol: str, return_type: str,
         pairs = [
             (daily_sentiment[(symbol, bar.date)], getattr(bar, f"{name}_return"))
             for bar in prices
-            if daily_sentiment.get((symbol, bar.date))
+            if daily_sentiment.get((symbol, bar.date)) is not None
             and _is_number(getattr(bar, f"{name}_return"))
         ]
         correlation_bars.append({
@@ -246,8 +245,7 @@ def distribution(
 ) -> DistributionResponse:
     """Per-symbol 2D histogram (sentiment x log-return) + 3 correlation bars."""
     requested = set(symbols)
-    news = [n for n in repo.fetch_news(with_sentiment_only=True)
-            if n.symbol in requested]
+    news = repo.fetch_news(with_sentiment_only=True, symbols=list(requested))
     daily_sentiment = daily_mean_sentiment(news)
 
     observations: Dict[str, int] = defaultdict(int)
@@ -255,10 +253,12 @@ def distribution(
         observations[sym] += 1
     qualifying = {s for s in requested if observations.get(s, 0) >= MIN_SENTIMENT_N}
 
+    if not qualifying:
+        return DistributionResponse(return_type=return_type, rows=[])
+
     prices_by_symbol: Dict[str, List] = defaultdict(list)
-    for bar in repo.fetch_prices():
-        if bar.symbol in qualifying:
-            prices_by_symbol[bar.symbol].append(bar)
+    for bar in repo.fetch_prices(symbols=sorted(qualifying)):
+        prices_by_symbol[bar.symbol].append(bar)
 
     rows = [
         row for sym in sorted(qualifying)
@@ -290,8 +290,7 @@ def news_for_symbol(
             llm_label=n.llm_label,
             llm_score=n.llm_score,
         )
-        for n in repo.fetch_news(with_sentiment_only=False)
-        if n.symbol == symbol
+        for n in repo.fetch_news(with_sentiment_only=False, symbol=symbol)
     ]
     items.sort(key=lambda i: (i.date, -1 if i.finbert_score is None else i.finbert_score),
                reverse=True)

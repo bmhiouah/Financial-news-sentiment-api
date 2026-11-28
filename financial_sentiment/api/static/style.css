@@ -455,6 +455,47 @@ button {
 .bt-summary .kv { display: flex; justify-content: space-between; padding: 3px 0; }
 .bt-summary .kv b { color: #1a202c; }
 
+/* Permanent CTA in the optimise card (sibling of #opt-top10, not innerHTML). */
+.opt-apply-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  background: #ebf8ff;
+  border: 1px solid #bee3f8;
+  border-radius: 6px;
+}
+
+.opt-apply-bar[hidden] {
+  display: none !important;
+}
+
+/* Keep the SL×SW P&L heatmap inside the card; scroll only if needed. */
+.opt-heatmap {
+  width: 100%;
+  max-width: 100%;
+  min-height: 280px;
+  max-height: 640px;
+  margin-top: 16px;
+  overflow: auto;
+  box-sizing: border-box;
+}
+
+.opt-heatmap .js-plotly-plot,
+.opt-heatmap .plot-container {
+  max-width: 100%;
+}
+
+.opt-apply-bar .btn-primary { margin: 0; }
+
+.opt-apply-note {
+  margin: 0;
+  flex: 1 1 220px;
+  color: #2c5282;
+}
+
 .trial-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .trial-table th, .trial-table td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #edf2f7; }
 .trial-table th { background: #edf2f7; color: #2d3748; font-weight: 600; }

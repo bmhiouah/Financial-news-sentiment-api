@@ -4,19 +4,21 @@
 # guaranteed to work in the combination listed here. Keep `torch` in sync with
 # the version installed in the Dockerfile (CPU wheel).
 openbb==4.7.2
-finnhub-python
-requests
+finnhub-python==2.4.30
+requests==2.32.3
 
 # Sentiment
 transformers==4.49.0
 torch==2.13.0
 
 # Storage
-psycopg[binary]
+psycopg[binary]==3.2.6
+psycopg-pool==3.2.6
 
 # API
-fastapi
-uvicorn
+fastapi==0.115.12
+uvicorn==0.34.0
+pydantic==2.11.3
 
 # Analysis / backtesting
 numpy==1.26.4

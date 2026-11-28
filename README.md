@@ -17,8 +17,9 @@ OpenBB / Finnhub  ->  news  ->  FinBERT sentiment  ->  PostgreSQL  ->  API + UI
 
 | Path | Contents |
 |---|---|
-| `financial_sentiment/` | Installed package: providers, sentiment, repository, pipeline, strategy, API |
-| `scripts/` | Runnable utilities: CLI launcher, local PostgreSQL, API server, backfills, recompute |
+| `financial_sentiment/` | Installed package: providers, sentiment, repository, pipeline, commands, strategy, API |
+| `scripts/` | Thin launchers mirroring `financial-sentiment` subcommands |
+| `tests/` | pytest suite for scoring, returns, optimizer, portfolio |
 | `config/` | Dockerfile, dependency manifests, environment template |
 | `docs/` | Setup, Docker, configuration, database, CLI, API, scoring, backtesting, architecture |
 | `assets/` | Project overview poster |

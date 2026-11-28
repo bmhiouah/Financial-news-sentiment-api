@@ -23,20 +23,22 @@ serves the analysis and backtest endpoints. All SQL lives in `repository.py`.
 ├── docs/                        # these guides
 ├── assets/
 │   └── Project_overview_final.png
-├── scripts/
+├── scripts/                     # thin launchers (same logic as CLI subcommands)
 │   ├── _bootstrap.py            # shared project-root path bootstrap for the scripts
-│   ├── main.py                  # CLI launcher for a plain source checkout
+│   ├── main.py                  # legacy flat-flag pipeline launcher
 │   ├── pg_server.py             # start/stop the bundled local PostgreSQL
 │   ├── run_api.py               # start the API (no Docker)
 │   ├── backfill_equities.py     # populate the ticker universe
 │   ├── recompute_returns.py     # recompute forward returns from stored closes
 │   └── score_llm.py             # backfill Groq LLM sentiment
+├── tests/                       # pytest suite (scoring, returns, optimizer, …)
 └── financial_sentiment/         # the installed package (flat layout, no src/)
     ├── config.py                # settings + .env loading
     ├── domain.py                # NewsItem, PriceBar, SentimentResult, Coverage, Equity
     ├── repository.py            # PostgreSQL schema and queries (the only SQL)
     ├── pipeline.py              # orchestration: fetch -> score -> persist
-    ├── cli.py                   # argparse -> Pipeline
+    ├── cli.py                   # argparse subcommands dispatcher
+    ├── commands/                # run, serve, pg, score-llm, recompute-returns, …
     ├── analysis.py              # sentiment vs forward-return correlation
     ├── providers/
     │   ├── base.py              # NewsProvider / PriceProvider contracts

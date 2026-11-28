@@ -13,7 +13,7 @@ Quick start::
     # `enriched` is the loaded price DataFrame plus the columns
     # capital, virtual_capital, open_long, open_short
 """
-from .backtester import Backtester, InsufficientSignalsError, MIN_SIGNALS
+from .backtester import Backtester, InsufficientSignalsError, MIN_SIGNALS, SignalStrategy
 from .comparison import (
     BENCHMARK_KEY,
     BENCHMARK_NAME,
@@ -40,6 +40,14 @@ from .optimizer import (
     TrialResult,
 )
 from .portfolio import Portfolio
+from .stops import (
+    DEFAULT_STOP_LOSS_SPECS,
+    DEFAULT_STOP_WIN_SPECS,
+    StopLossSpec,
+    StopLossType,
+    StopWinSpec,
+    StopWinType,
+)
 from .strategy import BuyAndHoldStrategy, SentimentThresholdStrategy
 from .trade import Side, Trade
 
@@ -48,10 +56,12 @@ __all__ = [
     "Portfolio",
     "SentimentThresholdStrategy", "BuyAndHoldStrategy",
     "DataLoader",
-    "Backtester", "InsufficientSignalsError", "MIN_SIGNALS",
+    "Backtester", "InsufficientSignalsError", "MIN_SIGNALS", "SignalStrategy",
     "StrategyComparator", "ComparisonResult", "StrategyRun",
     "SIMPLE_KEY", "BENCHMARK_KEY", "SIMPLE_NAME", "BENCHMARK_NAME",
     "METRIC_KEYS", "METRIC_LABELS",
     "compute_metrics", "total_return", "cagr", "sharpe_ratio", "max_drawdown",
     "StrategyOptimizer", "OptimizationResult", "TrialResult", "DEFAULT_COARSE_GRID",
+    "StopLossType", "StopWinType", "StopLossSpec", "StopWinSpec",
+    "DEFAULT_STOP_LOSS_SPECS", "DEFAULT_STOP_WIN_SPECS",
 ]

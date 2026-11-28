@@ -11,7 +11,7 @@ the older pages reachable at all.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence, Set
 
 import finnhub
@@ -35,9 +35,10 @@ def _get_client() -> finnhub.Client:
 
 def _to_item(symbol: str, raw: dict, fallback_date: str) -> NewsItem:
     ts = raw.get("datetime")
-    date = (
-        datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d") if ts else fallback_date
-    )
+    if ts:
+        date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    else:
+        date = fallback_date
     return NewsItem(
         symbol=symbol,
         date=date,
@@ -132,7 +133,7 @@ class FinnhubNewsProvider(NewsProvider):
                 )
                 if not oldest_ts:
                     break
-                oldest_date = datetime.utcfromtimestamp(oldest_ts).date()
+                oldest_date = datetime.fromtimestamp(oldest_ts, tz=timezone.utc).date()
                 window_end = datetime.combine(
                     oldest_date, datetime.min.time()
                 ) - timedelta(days=1)

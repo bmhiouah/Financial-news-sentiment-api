@@ -4,6 +4,9 @@
   <meta charset="UTF-8" data-page-node-id="Pz3Rtf8gR8cdoAjJ5yoIIH">
   <meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="oO73wP3RrqpJ5vIMI3URk4">
   <title>Analyze · Financial Sentiment Pipeline</title>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <link rel="stylesheet" href="/static/style.css" data-page-node-id="mS62CPDBsdonBKTfEeg286">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 </head>
@@ -90,7 +93,21 @@
           </fieldset>
           <fieldset data-page-node-id="aX86Sdc8df0xPPJ2LZX9Ef">
             <legend data-page-node-id="zcrutqSB3Vld8pXmy67uew">Stops</legend>
+            <label>SL type
+              <select id="bt-stop-loss-type">
+                <option value="fixed" selected>fixed %</option>
+                <option value="atr">ATR ×</option>
+                <option value="trailing">trailing</option>
+              </select>
+            </label>
             <label data-page-node-id="oJCYJL5JrOyvx25QjDgqnk">Stop loss <input type="number" id="bt-stop-loss" value="-0.05" step="any" data-page-node-id="F7CEa7oXvnxAjCr4gpPvbO"></label>
+            <label>SW type
+              <select id="bt-stop-win-type">
+                <option value="fixed" selected>fixed %</option>
+                <option value="risk_reward">risk-reward</option>
+                <option value="trailing">trailing</option>
+              </select>
+            </label>
             <label data-page-node-id="Iz7cL7LfHxAvb2lBCT0PeK">Stop win <input type="number" id="bt-stop-win" value="0.10" step="any" data-page-node-id="WFelYoZ2Mz37GlqBjLwuHX"></label>
           </fieldset>
           <fieldset data-page-node-id="3dWIchyCDPkTG0l68R9Jhq">
@@ -132,9 +149,18 @@
           <label class="radio-pill" data-page-node-id="KiherefdBZMYeb8qXV4QV6"><input type="radio" name="param-src" value="custom" data-page-node-id="gqqbvKh77cDXi1H8NDpp0f"> Use custom (above)</label>
         </div>
       </div>
-      <p class="hint" data-page-node-id="S3CSaql1v8A7D8gJOjbEte">Coarse-then-refine grid search on the <b data-page-node-id="P3YEbtSUS5DNnzo1o4Oa5Q">oldest 30 days</b> of available data. Best P&amp;L selected. Hit "Run Backtest" afterwards to evaluate those params on the <b data-page-node-id="4dVvuJluqZ0rYSpZ5u7YsF">full dataset</b>.</p>
+      <p class="hint" data-page-node-id="S3CSaql1v8A7D8gJOjbEte">Fixed-% stop-loss × stop-win × buy/sell threshold grid on the <b data-page-node-id="P3YEbtSUS5DNnzo1o4Oa5Q">oldest 30 days</b>, then a local refine. Top 10 by P&amp;L below; heatmap shows stop surface only for the winning threshold pair. Use <b>Run backtest with best params</b> to evaluate on the <b data-page-node-id="4dVvuJluqZ0rYSpZ5u7YsF">full dataset</b>.</p>
+      <!-- Permanent CTA: lives outside #opt-top10 so table/heatmap rewrites never drop it. -->
+      <div class="opt-apply-bar" id="opt-apply-bar" hidden>
+        <button class="btn-primary opt-apply-run" id="opt-apply-run" type="button">
+          Run backtest with best params on full dataset →
+        </button>
+        <span class="hint opt-apply-note">
+          Applies the winning stop loss, stop win, buy, and sell thresholds to the form, then runs backtest + comparison without scrolling up.
+        </span>
+      </div>
       <div id="opt-top10" data-page-node-id="r10LthoObT09IgI3PiYrHF"></div>
-      <div id="opt-heatmap" style="min-height:400px; margin-top: 16px;" data-page-node-id="WVMwkPWt1kC6FqswlJdljm"></div>
+      <div id="opt-heatmap" class="opt-heatmap" data-page-node-id="WVMwkPWt1kC6FqswlJdljm"></div>
     </section>
   </main>
 

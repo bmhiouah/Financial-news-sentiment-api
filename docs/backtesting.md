@@ -24,8 +24,15 @@ df = Backtester(portfolio, strategy).run(symbol="AAPL")
 - `StrategyComparator` loads the series once and passes the same DataFrame to
   both the sentiment strategy and a buy & hold benchmark, so the comparison
   cannot diverge on data or assumptions.
-- `StrategyOptimizer` grid-searches `(stop_loss, stop_win, buy_threshold,
-  sell_threshold)` on total P&L, refining around the best candidates.
+- `StrategyOptimizer` searches a fixed-% stop-loss × stop-win × buy × sell
+  threshold cross product on total P&L, then optionally refines around the
+  top-K seeds. Stops are capped at 10% abs, with finer spacing at smaller
+  magnitudes (1 pp from 10%→2%, then 1.5%, then 1% — floor at 1%). Buy/sell
+  thresholds target *daily mean* FinBERT scores (≈0.02–0.12), not raw
+  headline scores. Default coarse grid: 11 SL × 11 SW × 5 buy × 5 sell =
+  **3 025** trials. The UI heatmap shows P&L over (SL, SW) only for the
+  winning buy/sell pair; the table lists the top 10 trials. The series is
+  loaded once and sliced to `[start, end]` before any trial runs.
 
 ## Strategy modules
 

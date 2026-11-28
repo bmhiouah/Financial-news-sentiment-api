@@ -30,12 +30,28 @@ from ...strategy import (
     StrategyComparator,
     StrategyOptimizer,
 )
+from ...strategy.stops import parse_stop_loss, parse_stop_win
 
 router = APIRouter(prefix="/backtest", tags=["backtest"])
 
 
 def _date_str(value) -> str:
     return value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else str(value)
+
+
+def _portfolio_from_params(params) -> Portfolio:
+    return Portfolio(
+        initial_capital=params.initial_capital,
+        trade_size=params.trade_size,
+        stop_loss=params.stop_loss,
+        stop_win=params.stop_win,
+        stop_loss_spec=parse_stop_loss(
+            getattr(params, "stop_loss_type", None), params.stop_loss
+        ),
+        stop_win_spec=parse_stop_win(
+            getattr(params, "stop_win_type", None), params.stop_win
+        ),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -46,12 +62,7 @@ def _date_str(value) -> str:
 def run_backtest(request: BacktestRequest) -> BacktestResult:
     """Run a single backtest with the given symbol + parameters."""
     params = request.params
-    portfolio = Portfolio(
-        initial_capital=params.initial_capital,
-        trade_size=params.trade_size,
-        stop_loss=params.stop_loss,
-        stop_win=params.stop_win,
-    )
+    portfolio = _portfolio_from_params(params)
     strategy = SentimentThresholdStrategy(
         buy_threshold=params.buy_threshold,
         sell_threshold=params.sell_threshold,
@@ -113,6 +124,8 @@ def run_comparison(request: CompareRequest) -> ComparisonResponse:
             stop_win=params.stop_win,
             buy_threshold=params.buy_threshold,
             sell_threshold=params.sell_threshold,
+            stop_loss_type=params.stop_loss_type,
+            stop_win_type=params.stop_win_type,
         )
     except InsufficientSignalsError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -184,15 +197,26 @@ def run_optimize(request: OptimiseRequest,
         return TrialResultOut(**trial.__dict__)
 
     best = result.best
-    stop_losses = sorted({t.stop_loss for t in result.all_trials})
-    stop_wins = sorted({t.stop_win for t in result.all_trials})
-    # P&L surface over (stop_loss, stop_win) at the best sentiment thresholds.
-    grid: List[List[Optional[float]]] = [[None] * len(stop_wins)
-                                         for _ in stop_losses]
-    for trial in result.all_trials:
-        if (trial.buy_threshold == best.buy_threshold
-                and trial.sell_threshold == best.sell_threshold):
-            grid[stop_losses.index(trial.stop_loss)][stop_wins.index(trial.stop_win)] = trial.pnl
+    # One heatmap only: fixed-% stop_loss × stop_win at the optimal
+    # (buy_threshold, sell_threshold) pair. Axes come solely from trials
+    # that share that pair so the surface is dense and readable.
+    pair_trials = [
+        t for t in result.all_trials
+        if (t.buy_threshold == best.buy_threshold
+            and t.sell_threshold == best.sell_threshold)
+    ]
+    stop_losses = sorted({t.stop_loss for t in pair_trials})
+    stop_wins = sorted({t.stop_win for t in pair_trials})
+    grid: List[List[Optional[float]]] = [
+        [None] * len(stop_wins) for _ in stop_losses
+    ]
+    for trial in pair_trials:
+        y = stop_losses.index(trial.stop_loss)
+        x = stop_wins.index(trial.stop_win)
+        # Prefer the best P&L if refine produced a duplicate key.
+        prev = grid[y][x]
+        if prev is None or trial.pnl > prev:
+            grid[y][x] = trial.pnl
 
     return OptimiseResponse(
         symbol=result.symbol,
@@ -203,6 +227,8 @@ def run_optimize(request: OptimiseRequest,
         best=to_out(best),
         top_trials=[to_out(t) for t in result.all_trials[:10]],
         all_trials=[to_out(t) for t in result.all_trials],
+        heatmap_buy_threshold=best.buy_threshold,
+        heatmap_sell_threshold=best.sell_threshold,
         pnl_grid_x=stop_wins,
         pnl_grid_y=stop_losses,
         pnl_grid_z=grid,

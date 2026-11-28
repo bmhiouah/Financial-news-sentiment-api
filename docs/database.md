@@ -49,10 +49,13 @@ weekends and holidays land on the next session. Bars with no bar far enough in
 the future keep `NULL` returns — their future has not happened yet, and filling
 it in would be look-ahead bias.
 
-Returns are derived data, so they are recomputed from the stored closes rather
-than edited by hand:
+Returns are derived data. `Repository.save_prices` upserts OHLCV then recomputes
+forward returns from the **full** stored history for each touched symbol, so a
+partial fetch cannot overwrite good returns with NULLs at the window tail.
+You can also rebuild by hand:
 
 ```bash
-python scripts/recompute_returns.py            # every symbol
-python scripts/recompute_returns.py AAPL MSFT  # only these
+financial-sentiment recompute-returns            # every symbol
+financial-sentiment recompute-returns AAPL MSFT  # only these
+# equivalent: python scripts/recompute_returns.py …
 ```

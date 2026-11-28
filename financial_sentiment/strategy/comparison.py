@@ -89,6 +89,8 @@ class StrategyComparator:
         stop_win: float = 0.10,
         buy_threshold: float = 0.2,
         sell_threshold: float = -0.2,
+        stop_loss_type: str = "fixed",
+        stop_win_type: str = "fixed",
     ) -> ComparisonResult:
         """Run both strategies on `symbol` and return their metrics + curves.
 
@@ -103,6 +105,7 @@ class StrategyComparator:
         simple_df, simple_portfolio = self._run_simple(
             df, symbol, initial_capital, trade_size,
             stop_loss, stop_win, buy_threshold, sell_threshold,
+            stop_loss_type, stop_win_type,
         )
         benchmark_df, benchmark_portfolio = self._run_benchmark(df, symbol, initial_capital)
 
@@ -123,12 +126,16 @@ class StrategyComparator:
 
     def _run_simple(self, df: pd.DataFrame, symbol: str, initial_capital: float,
                     trade_size: float, stop_loss: float, stop_win: float,
-                    buy_threshold: float, sell_threshold: float):
+                    buy_threshold: float, sell_threshold: float,
+                    stop_loss_type: str = "fixed", stop_win_type: str = "fixed"):
+        from .stops import parse_stop_loss, parse_stop_win
         portfolio = Portfolio(
             initial_capital=initial_capital,
             trade_size=trade_size,
             stop_loss=stop_loss,
             stop_win=stop_win,
+            stop_loss_spec=parse_stop_loss(stop_loss_type, stop_loss),
+            stop_win_spec=parse_stop_win(stop_win_type, stop_win),
         )
         strategy = SentimentThresholdStrategy(
             buy_threshold=buy_threshold,

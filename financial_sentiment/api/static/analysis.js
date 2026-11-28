@@ -32,6 +32,15 @@ function bindEvents() {
   });
   document.getElementById("bt-run").addEventListener("click", runBacktest);
   document.getElementById("bt-optimize").addEventListener("click", runOptimize);
+  // Event delegation: the apply button is injected with the optimise results
+  // HTML, so it may not exist at bind time.
+  document.addEventListener("click", e => {
+    const btn = e.target.closest("#opt-apply-run, .opt-apply-run");
+    if (btn) {
+      e.preventDefault();
+      applyBestAndRunBacktest();
+    }
+  });
   document.querySelectorAll('input[name="param-src"]').forEach(r => {
     r.addEventListener("change", () => {
       if (r.checked && r.value === "best" && lastOptimization) {
@@ -93,6 +102,7 @@ function clearAllCharts() {
   document.getElementById("bt-summary").innerHTML = "";
   document.getElementById("opt-card").style.display = "none";
   lastOptimization = null;
+  setOptApplyVisible(false);
   clearComparison();
 }
 
@@ -144,6 +154,8 @@ function readBacktestParams() {
     trade_size: parseFloat(document.getElementById("bt-trade-size").value),
     stop_loss: parseFloat(document.getElementById("bt-stop-loss").value),
     stop_win: parseFloat(document.getElementById("bt-stop-win").value),
+    stop_loss_type: document.getElementById("bt-stop-loss-type").value,
+    stop_win_type: document.getElementById("bt-stop-win-type").value,
     buy_threshold: parseFloat(document.getElementById("bt-buy").value),
     sell_threshold: parseFloat(document.getElementById("bt-sell").value),
   };
@@ -154,14 +166,34 @@ function fillParamsFromBest() {
   const b = lastOptimization.best;
   document.getElementById("bt-stop-loss").value = b.stop_loss;
   document.getElementById("bt-stop-win").value = b.stop_win;
+  if (b.stop_loss_type) document.getElementById("bt-stop-loss-type").value = b.stop_loss_type;
+  if (b.stop_win_type) document.getElementById("bt-stop-win-type").value = b.stop_win_type;
   document.getElementById("bt-buy").value = b.buy_threshold;
   document.getElementById("bt-sell").value = b.sell_threshold;
-  // also bring initial capital + trade size from the optimization run
   document.getElementById("bt-initial").value = lastOptimization.initial_capital || 100;
   document.getElementById("bt-trade-size").value = lastOptimization.trade_size || 20;
 }
 
-async function runBacktest() {
+function setOptApplyVisible(visible) {
+  const bar = document.getElementById("opt-apply-bar");
+  if (!bar) return;
+  bar.hidden = !visible;
+}
+
+/** Always apply the winning optimise params, then rerun backtest + comparison
+ *  and scroll to those results (no need to climb back to the form). */
+async function applyBestAndRunBacktest() {
+  if (!lastOptimization) {
+    alert("Run “Find best parameters” first.");
+    return;
+  }
+  const bestRadio = document.querySelector('input[name="param-src"][value="best"]');
+  if (bestRadio) bestRadio.checked = true;
+  fillParamsFromBest();
+  await runBacktest({ scrollToResults: true });
+}
+
+async function runBacktest({ scrollToResults = false } = {}) {
   if (selected.size === 0) { alert("Select one equity first."); return; }
   refreshBacktestSymbolDropdown();
   const symbol = getBacktestSymbol();
@@ -169,6 +201,9 @@ async function runBacktest() {
   const summary = document.getElementById("bt-summary");
   summary.innerHTML = `<div class="loading">Running backtest for <b>${symbol}</b>...</div>`;
   Plotly.purge("bt-plot");
+  if (scrollToResults) {
+    document.getElementById("bt-summary")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   try {
     const resp = await fetch(`${API}/backtest/run`, {
       method: "POST",
@@ -181,6 +216,9 @@ async function runBacktest() {
     renderBacktestPlot(data);
     // Same symbol + same params -> the benchmark comparison.
     await runComparison(symbol, params);
+    if (scrollToResults) {
+      document.getElementById("bt-summary")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   } catch (e) {
     summary.innerHTML = `<div class="status error" style="display:block;">${e.message}</div>`;
     clearComparison();
@@ -315,8 +353,10 @@ async function runOptimize() {
   const symbol = getBacktestSymbol();
   const card = document.getElementById("opt-card");
   card.style.display = "block";
+  setOptApplyVisible(false);
   document.getElementById("opt-top10").innerHTML = `<div class="loading">Optimising <b>${symbol}</b>...</div>`;
   Plotly.purge("opt-heatmap");
+  card.scrollIntoView({ behavior: "smooth", block: "start" });
   const body = {
     symbol,
     train_days: 30,
@@ -332,13 +372,16 @@ async function runOptimize() {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || resp.statusText);
     lastOptimization = { ...data, initial_capital: body.initial_capital, trade_size: body.trade_size };
+    // Fill params before showing the CTA so it is immediately actionable.
+    const src = document.querySelector('input[name="param-src"]:checked');
+    if (!src || src.value === "best") fillParamsFromBest();
     renderTopTrialsTable(data);
     renderOptimPnlHeatmap(data);
-    // auto-fill params with best so the user can hit "Run Backtest" right away
-    if (document.querySelector('input[name="param-src"]:checked').value === "best") {
-      fillParamsFromBest();
-    }
+    setOptApplyVisible(true);
+    document.getElementById("opt-apply-run")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (e) {
+    lastOptimization = null;
+    setOptApplyVisible(false);
     document.getElementById("opt-top10").innerHTML = `<div class="status error" style="display:block;">${e.message}</div>`;
   }
 }
@@ -731,17 +774,22 @@ function renderBacktestPlot(data) {
   Plotly.newPlot("bt-plot", [capTrace, longTrace, shortTrace], layout, { responsive: true });
 }
 
+function fmtPct(v) {
+  if (v == null || Number.isNaN(v)) return "—";
+  return `${(v * 100).toFixed(Math.abs(v) < 0.1 ? 1 : 0)}%`;
+}
+
 function renderTopTrialsTable(data) {
-  const top = data.top_trials;
+  const top = (data.top_trials || []).slice(0, 10);
   const rows = top.map((t, i) => {
     const pnlCls = t.pnl >= 0 ? "pnl-pos" : "pnl-neg";
     return `
       <tr class="${i === 0 ? 'best' : ''}">
         <td>${i === 0 ? "★" : i + 1}</td>
-        <td>${t.stop_loss}</td>
-        <td>${t.stop_win}</td>
-        <td>${t.buy_threshold}</td>
-        <td>${t.sell_threshold}</td>
+        <td>${fmtPct(t.stop_loss)}</td>
+        <td>${fmtPct(t.stop_win)}</td>
+        <td>${Number(t.buy_threshold).toFixed(2)}</td>
+        <td>${Number(t.sell_threshold).toFixed(2)}</td>
         <td class="${pnlCls}">${t.pnl >= 0 ? "+" : ""}${t.pnl.toFixed(2)}</td>
         <td>${t.final_capital.toFixed(2)}</td>
         <td>${t.n_signals}</td>
@@ -749,16 +797,19 @@ function renderTopTrialsTable(data) {
       </tr>
     `;
   }).join("");
+  // CTA (#opt-apply-bar) is a permanent sibling in analysis.html — only the
+  // summary + table are rewritten here so future UI edits cannot drop the button.
   const html = `
     <p class="hint">
       <b>Optimizer</b> trained on the <b>oldest 30 days</b> of available data:
       <b>${data.start} → ${data.end}</b><br>
-      <b>Backtest</b> (when you hit "Run Backtest") evaluates those params on the
+      <b>Run backtest with best params</b> (above) evaluates those params on the
       <b>full dataset</b>: <b>${data.full_data_start} → ${data.full_data_end}</b>
       &middot; ${data.all_trials.length} total trials &middot; best P&amp;L = <b class="${data.best.pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}">${data.best.pnl >= 0 ? "+" : ""}${data.best.pnl.toFixed(2)}</b>
     </p>
+    <p class="hint">Top 10 trials by P&amp;L (fixed-% stops + buy/sell thresholds):</p>
     <table class="trial-table">
-      <thead><tr><th>#</th><th>stop_loss</th><th>stop_win</th><th>buy</th><th>sell</th><th>P&amp;L</th><th>Final</th><th>Signals</th><th>Trades</th></tr></thead>
+      <thead><tr><th>#</th><th>stop loss</th><th>stop win</th><th>buy thr.</th><th>sell thr.</th><th>P&amp;L</th><th>Final</th><th>Signals</th><th>Trades</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   `;
@@ -766,30 +817,44 @@ function renderTopTrialsTable(data) {
 }
 
 function renderOptimPnlHeatmap(data) {
-  // The stop_loss values from the optimizer are not evenly spaced (they come from
-  // a coarse + refine grid), so plotting them directly on a numeric y-axis makes
-  // Plotly render unequal-height cells that overlap.  We map them to evenly
-  // spaced integer indices and override the tick labels with the real values.
+  // Uneven refine spacing → map stops to integer indices + tick labels so
+  // Plotly cells stay equal height. Size to the card width so a large SL×SW
+  // grid never spills past the app frame.
   const swVals = data.pnl_grid_x;
   const slVals = data.pnl_grid_y;
   const nRows = slVals.length;
   const nCols = swVals.length;
+  const container = document.getElementById("opt-heatmap");
+  if (!nRows || !nCols) {
+    Plotly.purge("opt-heatmap");
+    return;
+  }
 
-  // Z matrix: rows = stop_loss, cols = stop_win.  Replace null with null
-  // (Plotly treats null as a gap).
   const z = data.pnl_grid_z.map(row => row.map(v => v == null ? null : v));
-  const text = data.pnl_grid_z.map(row => row.map(v => v == null ? "" : (v >= 0 ? "+" : "") + v.toFixed(1)));
+  const text = data.pnl_grid_z.map(row =>
+    row.map(v => v == null ? "" : (v >= 0 ? "+" : "") + v.toFixed(1))
+  );
 
-  // Reverse rows for the y-axis so the smallest stop_loss is at the bottom
-  // (matches the notebook's P&L heatmap orientation).
   const yIdx = [...Array(nRows).keys()].map(i => nRows - 1 - i);
   const yLabels = [...slVals].reverse();
   const zRev = yIdx.map(i => z[i]);
   const textRev = yIdx.map(i => text[i]);
-
-  // cell size on the x axis must be larger than the gap between values; we use
-  // a numeric x with extra padding by passing '' x labels and tickvals.
   const xTickVals = [...Array(nCols).keys()];
+
+  const buy = data.heatmap_buy_threshold ?? data.best.buy_threshold;
+  const sell = data.heatmap_sell_threshold ?? data.best.sell_threshold;
+
+  const availW = Math.max(
+    320,
+    (container.clientWidth || container.parentElement?.clientWidth || 720) - 4
+  );
+  const margin = { l: 72, r: 56, t: 64, b: 72 };
+  const plotW = availW - margin.l - margin.r;
+  const cell = Math.max(22, Math.min(44, plotW / nCols));
+  const width = availW;
+  const height = Math.min(640, Math.max(280, cell * nRows + margin.t + margin.b));
+  const fontSize = cell >= 36 ? 11 : cell >= 28 ? 9 : 7;
+
   const trace = {
     type: "heatmap",
     z: zRev,
@@ -798,36 +863,48 @@ function renderOptimPnlHeatmap(data) {
     colorscale: "RdYlGn", zmid: 0,
     text: textRev,
     texttemplate: "%{text}",
-    textfont: { size: 12 },
-    xgap: 3, ygap: 3,
-    hovertemplate: "stop_win=%{customdata}<br>stop_loss=%{ycustomdata}<br>P&L=%{z:+.2f}<extra></extra>",
-    customdata: zRev.map(row => row.map(_ => "")),
+    textfont: { size: fontSize },
+    xgap: 2, ygap: 2,
+    hovertemplate:
+      "stop_win=%{customdata[0]}<br>stop_loss=%{customdata[1]}<br>P&L=%{z:+.2f}<extra></extra>",
+    customdata: zRev.map((row, i) =>
+      row.map((_, j) => [fmtPct(swVals[j]), fmtPct(yLabels[i])])
+    ),
     showscale: true,
-    colorbar: { title: "P&L" },
+    colorbar: { title: "P&L", thickness: 12, len: 0.85 },
   };
-  // Build per-cell customdata for the tooltip (stop_win, stop_loss)
-  trace.customdata = zRev.map((row, i) => row.map((_, j) => swVals[j]));
-  trace.ycustomdata = zRev.map((row, i) => row.map((_, j) => yLabels[i]));
 
   const layout = {
-    title: `P&L across (stop_loss, stop_win) at best buy=${data.best.buy_threshold}, sell=${data.best.sell_threshold}`,
+    title: {
+      text: `P&L (stop loss × stop win) · buy=${Number(buy).toFixed(2)}, sell=${Number(sell).toFixed(2)}`,
+      font: { size: 14 },
+    },
+    autosize: true,
     xaxis: {
-      title: "stop_win",
+      title: "stop win (fixed %)",
       tickmode: "array",
       tickvals: xTickVals,
-      ticktext: swVals.map(v => v.toString()),
+      ticktext: swVals.map(v => fmtPct(v)),
+      tickfont: { size: fontSize },
       side: "bottom",
+      automargin: true,
     },
     yaxis: {
-      title: "stop_loss",
+      title: "stop loss (fixed %)",
       tickmode: "array",
       tickvals: [...Array(nRows).keys()],
-      ticktext: yLabels.map(v => v.toString()),
+      ticktext: yLabels.map(v => fmtPct(v)),
+      tickfont: { size: fontSize },
       autorange: "reversed",
+      automargin: true,
     },
-    height: Math.max(400, 50 * nRows + 120),
-    width: Math.max(600, 80 * nCols + 160),
-    margin: { l: 90, r: 40, t: 70, b: 70 },
+    width,
+    height,
+    margin,
   };
-  Plotly.newPlot("opt-heatmap", [trace], layout, { responsive: true, displayModeBar: true });
+  Plotly.newPlot("opt-heatmap", [trace], layout, {
+    responsive: true,
+    displayModeBar: true,
+    displaylogo: false,
+  });
 }

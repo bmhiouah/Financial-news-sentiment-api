@@ -30,10 +30,10 @@ class DataLoader:
         if not prices:
             raise ValueError(f"No price data for symbol {symbol!r}")
 
-        news = self.repository.fetch_news(with_sentiment_only=False)
+        news = self.repository.fetch_news(with_sentiment_only=True, symbol=symbol)
         scores_by_date: dict = {}
         for item in news:
-            if item.symbol == symbol and item.finbert_score is not None:
+            if item.finbert_score is not None:
                 scores_by_date.setdefault(item.date, []).append(item.finbert_score)
 
         rows = []

@@ -17,14 +17,12 @@ router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 @router.get("/status")
 def pipeline_status(repo: Repository = Depends(get_repository)) -> dict:
     """Coverage summary for the current database state."""
-    news = repo.fetch_news(with_sentiment_only=False)
-    prices = repo.fetch_prices()
     return {
-        "news_rows": len(news),
-        "price_rows": len(prices),
-        "symbols_with_news": len({n.symbol for n in news}),
-        "symbols_with_prices": len({p.symbol for p in prices}),
-        "rows_with_sentiment": sum(1 for n in news if n.finbert_score is not None),
+        "news_rows": repo.count_news(with_sentiment_only=False),
+        "price_rows": repo.count_prices(),
+        "symbols_with_news": len(repo.news_symbols(with_sentiment_only=False)),
+        "symbols_with_prices": len(repo.price_symbols()),
+        "rows_with_sentiment": repo.count_news(with_sentiment_only=True),
     }
 
 

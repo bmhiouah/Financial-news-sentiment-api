@@ -102,16 +102,13 @@ class Pipeline:
         if analyze and fresh:
             print(f"Analyzing {provider.name} sentiment (FinBERT) on "
                   f"{len(fresh)} new article(s)...")
-            for item in fresh:
-                result = self.scorer.score(item.headline)
-                item.sentiment_label = result.label
-                item.confidence = result.confidence
-                item.finbert_score = result.score
-                stats.scored += 1
+            stats.scored = self._apply_scores(fresh)
         elif items and not fresh:
             print(f"  all {len(items)} {provider.name} articles already in DB, "
                   f"nothing to score")
 
+        # Persist every fresh row, including those that failed scoring (NULL
+        # finbert_score). They can be filled later by a re-run / _score_unscored.
         if fresh:
             stats.saved = self.repository.save_news(fresh, table=table)
         print(f"Saved {stats.saved} new {provider.name} news articles "
@@ -119,17 +116,29 @@ class Pipeline:
         return stats
 
     def _drop_known(self, items: List[NewsItem], table: str) -> List[NewsItem]:
-        """Keep only articles whose URL is not already stored for that symbol."""
+        """Keep only articles not already stored for that symbol.
+
+        Preference order for identity: URL when present, otherwise the same
+        ``news_key`` fallback used for in-batch dedupe (date|headline), so
+        empty-URL rows are not re-scored on every run.
+        """
         by_symbol: Dict[str, List[NewsItem]] = {}
         for item in items:
             by_symbol.setdefault(item.symbol, []).append(item)
 
         fresh: List[NewsItem] = []
         for symbol, group in by_symbol.items():
-            known = self.repository.existing_urls(
-                symbol, table, [i.url for i in group if i.url]
-            )
-            fresh.extend(i for i in group if not i.url or i.url not in known)
+            urls = [i.url for i in group if i.url]
+            known_urls = self.repository.existing_urls(symbol, table, urls)
+            # Headline keys cover the empty-URL case.
+            need_keys = [news_key(i) for i in group if not i.url]
+            known_keys = self.repository.existing_news_keys(symbol, table, need_keys)
+            for item in group:
+                if item.url:
+                    if item.url not in known_urls:
+                        fresh.append(item)
+                elif news_key(item) not in known_keys:
+                    fresh.append(item)
         return fresh
 
     def fetch_news(self, symbols: Sequence[str], start: datetime, end: datetime,
@@ -174,12 +183,31 @@ class Pipeline:
 
     def _score_unscored(self, table: str) -> int:
         pending = self.repository.fetch_unscored_news(table=table)
-        for item in pending:
-            result = self.scorer.score(item.headline)
+        scored = self._apply_scores(pending)
+        if not scored:
+            return 0
+        # Only write rows that actually received a score; leave failures NULL.
+        succeeded = [i for i in pending if i.finbert_score is not None]
+        return self.repository.update_sentiment(succeeded, table=table)
+
+    def _apply_scores(self, items: List[NewsItem]) -> int:
+        """Batch-score headlines in place. Failures leave scores NULL (not 0)."""
+        if not items:
+            return 0
+        try:
+            results = self.scorer.score_many([i.headline or "" for i in items])
+        except Exception as e:
+            message = f"FinBERT scoring failed for {len(items)} article(s): {e}"
+            print(f"  Warning: {message}")
+            self.warnings.append(message)
+            return 0
+        scored = 0
+        for item, result in zip(items, results):
             item.sentiment_label = result.label
             item.confidence = result.confidence
             item.finbert_score = result.score
-        return self.repository.update_sentiment(pending, table=table)
+            scored += 1
+        return scored
 
     # ---- prices ----
 

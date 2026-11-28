@@ -11,7 +11,6 @@ from ..domain import (
     NewsItem,
     PriceBar,
     SOURCE_OPENBB,
-    add_forward_returns,
     coerce_date,
 )
 from .base import NewsProvider, PriceProvider
@@ -164,7 +163,9 @@ class OpenBBPriceProvider(PriceProvider):
 
     @staticmethod
     def _to_bars(symbol: str, response: Any) -> List[PriceBar]:
-        bars = [
+        # Forward returns are recomputed in Repository.save_prices from the
+        # full stored history, so we only map OHLCV here.
+        return [
             PriceBar(
                 symbol=symbol,
                 date=coerce_date(_get_attr(row, "date")),
@@ -176,7 +177,6 @@ class OpenBBPriceProvider(PriceProvider):
             )
             for row in _price_rows(getattr(response, "results", None))
         ]
-        return add_forward_returns(bars)
 
 
 def _short(err: Exception, limit: int = 140) -> str:

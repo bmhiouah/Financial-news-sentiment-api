@@ -30,10 +30,14 @@ def pearson(x: List[float], y: List[float]) -> Optional[float]:
 
 
 def daily_mean_sentiment(news: Iterable) -> Dict[Tuple[str, str], float]:
-    """Average FinBERT score per (symbol, date), ignoring unscored items."""
+    """Average FinBERT score per (symbol, date), ignoring unscored items.
+
+    Exact ``0.0`` is a valid near-neutral score and is kept. Only ``None``
+    (unscored / failed inference) is skipped.
+    """
     grouped: Dict[Tuple[str, str], List[float]] = defaultdict(list)
     for item in news:
-        if item.finbert_score is not None and item.finbert_score != 0:
+        if item.finbert_score is not None:
             grouped[(item.symbol, item.date)].append(item.finbert_score)
     return {key: sum(v) / len(v) for key, v in grouped.items()}
 
@@ -54,7 +58,9 @@ class CorrelationAnalyzer:
         self.repository = repository
 
     def run(self, symbol: Optional[str] = None) -> List[CorrelationRow]:
-        news = self.repository.fetch_news(with_sentiment_only=True)
+        news = self.repository.fetch_news(
+            with_sentiment_only=True, symbol=symbol,
+        )
         prices = self.repository.fetch_prices(symbol=symbol)
         if not news or not prices:
             return []
@@ -91,7 +97,7 @@ class CorrelationAnalyzer:
 
     def print_table(self, rows: Optional[List[CorrelationRow]] = None) -> None:
         rows = rows if rows is not None else self.run()
-        print("Correlation by symbol (ignoring finbert_score == 0):")
+        print("Correlation by symbol (scored headlines only):")
         print(f"{'Symbol':<8} {'Daily':>10} {'Weekly':>10} {'Monthly':>10} {'N':>5}")
         print("-" * 45)
         for row in rows:

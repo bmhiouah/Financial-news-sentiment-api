@@ -7,17 +7,15 @@ final trading day all open trades are liquidated back into capital, so the final
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Protocol, runtime_checkable
 
 import pandas as pd
 
 from .data import DataLoader
 from .portfolio import Portfolio
-from .strategy import SentimentThresholdStrategy
+from .trade import Side
 
 
-# Minimum number of buy/sell signals required for a strategy to be valid
-# against a given equity.
 MIN_SIGNALS = 5
 
 
@@ -25,13 +23,24 @@ class InsufficientSignalsError(ValueError):
     """Raised when the strategy would generate fewer than `MIN_SIGNALS` trades."""
 
 
+@runtime_checkable
+class SignalStrategy(Protocol):
+    """Anything the backtester can drive: threshold, buy-and-hold, …"""
+
+    def signal(self, sentiment_score: float) -> Optional[Side]:
+        ...
+
+    def signal_series(self, scores: pd.Series) -> pd.Series:
+        ...
+
+
 class Backtester:
-    """Runs a `SentimentThresholdStrategy` against historical (price, sentiment)."""
+    """Runs a signal strategy against historical (price, sentiment)."""
 
     def __init__(
         self,
         portfolio: Portfolio,
-        strategy: SentimentThresholdStrategy,
+        strategy: SignalStrategy,
         loader: Optional[DataLoader] = None,
         min_signals: int = MIN_SIGNALS,
     ) -> None:
@@ -40,15 +49,11 @@ class Backtester:
         self.loader = loader or DataLoader()
         self.min_signals = min_signals
 
-    # ---- preflight ----
-
     def count_signals(self, symbol: str, df: Optional[pd.DataFrame] = None) -> int:
-        """Count how many buy/sell signals the strategy would produce for `symbol`."""
         df = df if df is not None else self.loader.load(symbol)
         return int(self.strategy.signal_series(df["sentiment_score"]).notna().sum())
 
     def validate(self, symbol: str, df: Optional[pd.DataFrame] = None) -> int:
-        """Raise `InsufficientSignalsError` if the data produces < min_signals signals."""
         n = self.count_signals(symbol, df=df)
         if n < self.min_signals:
             raise InsufficientSignalsError(
@@ -58,66 +63,59 @@ class Backtester:
             )
         return n
 
-    # ---- main loop ----
-
     def run(self, symbol: str, df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-        """Run the strategy and return the enriched price DataFrame.
-
-        `df` can be supplied to run several strategies on one identical copy of
-        the data (used by `StrategyComparator`); otherwise the data is loaded
-        from the repository.
-
-        Columns added: `capital`, `virtual_capital`, `open_long`, `open_short`.
-
-        - `capital` is the available cash, excluding open trades.
-        - `virtual_capital` = `capital` + the liquidation value of all
-          open trades at the current price.
-        - All open trades are closed on the final tick so the last
-          `capital` value equals the final `virtual_capital`.
-        """
         df = df if df is not None else self.loader.load(symbol)
-        self.validate(symbol, df=df)
+        if self.min_signals > 0:
+            self.validate(symbol, df=df)
 
         capital: List[float] = []
         virtual: List[float] = []
         n_long: List[int] = []
         n_short: List[int] = []
 
-        for i, row in df.iterrows():
-            price = float(row["close"])
-            date = row["date"]
+        # itertuples is much faster than iterrows in the optimizer hot path.
+        # Named tuples use column names as attributes (invalid chars → _).
+        for bar_index, row in enumerate(df.itertuples(index=False, name="Bar")):
+            price = float(row.close)
+            date = row.date
             date_str = date.strftime("%Y-%m-%d") if hasattr(date, "strftime") else str(date)
-            sentiment = float(row["sentiment_score"])
+            sentiment = float(row.sentiment_score)
 
             self.portfolio.mark_to_market(price)
             self.portfolio.close_stops(price, date_str)
 
             side = self.strategy.signal(sentiment)
             if side is not None:
-                self.portfolio.open_trade(side, price, date_str)
+                self.portfolio.open_trade(
+                    side, price, date_str, df=df, bar_index=bar_index
+                )
 
             capital.append(self.portfolio.capital)
             virtual.append(self.portfolio.virtual_capital)
             n_long.append(self.portfolio.n_open_long)
             n_short.append(self.portfolio.n_open_short)
 
-        # Liquidate everything on the final day so the last `capital` cell
-        # reflects the complete portfolio value (== final `virtual_capital`).
         last_row = df.iloc[-1]
         last_price = float(last_row["close"])
         last_date = last_row["date"]
-        last_date_str = last_date.strftime("%Y-%m-%d") if hasattr(last_date, "strftime") else str(last_date)
+        last_date_str = (
+            last_date.strftime("%Y-%m-%d")
+            if hasattr(last_date, "strftime")
+            else str(last_date)
+        )
         self.portfolio.mark_to_market(last_price)
         for trade in list(self.portfolio.open_trades):
-            self.portfolio.close_trade(trade, last_price, last_date_str, "end_of_backtest")
+            self.portfolio.close_trade(
+                trade, last_price, last_date_str, "end_of_backtest"
+            )
         capital[-1] = self.portfolio.capital
         virtual[-1] = self.portfolio.virtual_capital
         n_long[-1] = self.portfolio.n_open_long
         n_short[-1] = self.portfolio.n_open_short
 
-        df = df.copy()
-        df["capital"] = capital
-        df["virtual_capital"] = virtual
-        df["open_long"] = n_long
-        df["open_short"] = n_short
-        return df
+        out = df.copy()
+        out["capital"] = capital
+        out["virtual_capital"] = virtual
+        out["open_long"] = n_long
+        out["open_short"] = n_short
+        return out

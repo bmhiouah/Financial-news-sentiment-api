@@ -1,53 +1,63 @@
-"""Command-line entry point for the financial sentiment pipeline."""
+"""Command-line entry point for the financial sentiment pipeline.
+
+Subcommands::
+
+    financial-sentiment run --symbols AAPL --start-date … --end-date … --analyze
+    financial-sentiment serve
+    financial-sentiment pg start|stop|status|uri|psql
+    financial-sentiment score-llm
+    financial-sentiment recompute-returns [SYMBOL …]
+    financial-sentiment backfill-equities
+
+For a plain source checkout without an editable install, ``scripts/main.py``
+still accepts the legacy flat flags (no ``run`` subcommand) via
+``commands.run.main_from_argv``.
+"""
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
-from typing import List, Sequence
+import sys
+from typing import Sequence
 
-from .pipeline import Pipeline
+from .commands import (
+    backfill_equities,
+    pg,
+    recompute_returns,
+    run,
+    score_llm,
+    serve,
+)
 
 
-def _parse_args(argv: Sequence[str] = None) -> argparse.Namespace:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fetch financial news, score sentiment, and load prices."
+        prog="financial-sentiment",
+        description="Financial news sentiment pipeline.",
     )
-    parser.add_argument("--symbols", nargs="+", required=True,
-                        help="Stock symbols to fetch")
-    parser.add_argument("--start-date", required=True, help="YYYY-MM-DD")
-    parser.add_argument("--end-date", required=True, help="YYYY-MM-DD")
-    parser.add_argument("--analyze", action="store_true",
-                        help="Run FinBERT sentiment on fetched headlines")
-    parser.add_argument("--source", choices=("openbb", "finnhub", "both"),
-                        default="both", help="News source (default: both)")
-    parser.add_argument("--finnhub-sources", nargs="+", default=None,
-                        help="Restrict Finnhub to these publishers, e.g. CNBC Reuters "
-                             "(default: keep every source)")
-    parser.add_argument("--force-refresh", action="store_true",
-                        help="Re-fetch even when DB already covers the window")
-    return parser.parse_args(argv)
+    sub = parser.add_subparsers(dest="command", required=True)
+    run.build_parser(sub)
+    serve.build_parser(sub)
+    pg.build_parser(sub)
+    score_llm.build_parser(sub)
+    recompute_returns.build_parser(sub)
+    backfill_equities.build_parser(sub)
+    return parser
 
 
-def _resolve_sources(choice: str) -> List[str]:
-    if choice == "both":
-        return ["openbb", "finnhub"]
-    return [choice]
+def main(argv: Sequence[str] | None = None) -> None:
+    """Dispatch to a subcommand.
 
+    When ``argv`` looks like the legacy flat CLI (``--symbols …`` without a
+    subcommand), fall through to ``run`` so older scripts keep working.
+    """
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0].startswith("-"):
+        # Legacy: `financial-sentiment --symbols AAPL …`
+        raise SystemExit(run.main_from_argv(args_list))
 
-def main(argv: Sequence[str] = None) -> None:
-    args = _parse_args(argv)
-    start = datetime.strptime(args.start_date, "%Y-%m-%d")
-    end = datetime.strptime(args.end_date, "%Y-%m-%d")
-
-    Pipeline.default().run(
-        symbols=args.symbols,
-        start=start,
-        end=end,
-        sources=_resolve_sources(args.source),
-        finnhub_sources=args.finnhub_sources,
-        force_refresh=args.force_refresh,
-        analyze=args.analyze,
-    )
+    parser = _build_parser()
+    args = parser.parse_args(args_list)
+    raise SystemExit(args.func(args))
 
 
 if __name__ == "__main__":

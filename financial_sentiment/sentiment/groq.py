@@ -10,6 +10,7 @@ hard-code it in source files.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Optional
@@ -19,6 +20,8 @@ import requests
 from ..config import SETTINGS
 from ..domain import NEGATIVE, NEUTRAL, POSITIVE, SentimentResult
 from .base import SentimentScorer
+
+logger = logging.getLogger(__name__)
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-20b"
@@ -85,26 +88,25 @@ class GroqSentimentScorer(SentimentScorer):
     def score(self, text: str) -> SentimentResult:
         if not text:
             return SentimentResult(0.0, NEUTRAL, 0.0)
-        try:
-            data = self._call(text)
-        except Exception:
-            return SentimentResult(0.0, NEUTRAL, 0.0)
-        return self._to_result(data)
+        data = self._call(text)
+        result, _ = self._parse(data)
+        return result
 
     def score_detailed(self, text: str) -> dict:
-        """Return the full FinBERT-style dict (pos/neg/neu/label/compound_score)."""
+        """Return the full FinBERT-style dict from the model probabilities."""
         if not text:
             return {
                 "positive": 0.0, "negative": 0.0, "neutral": 1.0,
                 "label": "neutral", "compound_score": 0.0,
             }
-        data = self._to_result(self._call(text))
+        data = self._call(text)
+        result, probs = self._parse(data)
         return {
-            "positive": max(0.0, (data.score + data.confidence) / 2.0),
-            "negative": max(0.0, (data.confidence - data.score) / 2.0),
-            "neutral": 1.0 - data.confidence,
-            "label": data.label,
-            "compound_score": data.score,
+            "positive": probs["positive"],
+            "negative": probs["negative"],
+            "neutral": probs["neutral"],
+            "label": result.label,
+            "compound_score": result.score,
         }
 
     # ---- internals ----
@@ -140,9 +142,11 @@ class GroqSentimentScorer(SentimentScorer):
             except (requests.RequestException, json.JSONDecodeError, KeyError, IndexError) as e:
                 last_err = e
                 time.sleep(1.5 * (attempt + 1))
+        logger.error("Groq call failed after %d attempts: %s", self.retries, last_err)
         raise RuntimeError(f"Groq call failed after {self.retries} attempts: {last_err}")
 
-    def _to_result(self, data: dict) -> SentimentResult:
+    def _parse(self, data: dict) -> tuple[SentimentResult, dict]:
+        """Normalise the model JSON into (SentimentResult, probability dict)."""
         pos = float(data.get("positive", 0.0))
         neg = float(data.get("negative", 0.0))
         neu = float(data.get("neutral", 0.0))
@@ -150,9 +154,14 @@ class GroqSentimentScorer(SentimentScorer):
         if total > 0:
             pos, neg, neu = pos / total, neg / total, neu / total
         compound = pos - neg
-        label = data.get("label") or (
-            POSITIVE if pos >= max(neg, neu)
-            else NEGATIVE if neg >= max(pos, neu)
-            else NEUTRAL
-        )
-        return SentimentResult(compound, label, abs(compound))
+        raw_label = (data.get("label") or "").lower()
+        if raw_label in (POSITIVE, NEGATIVE, NEUTRAL):
+            label = raw_label
+        else:
+            label = (
+                POSITIVE if compound > self.pos_threshold
+                else NEGATIVE if compound < self.neg_threshold
+                else NEUTRAL
+            )
+        probs = {"positive": pos, "negative": neg, "neutral": neu}
+        return SentimentResult(compound, label, abs(compound)), probs

@@ -163,6 +163,8 @@ class BacktestParams(BaseModel):
     trade_size: float = 20.0
     stop_loss: float = -0.05
     stop_win: float = 0.10
+    stop_loss_type: str = "fixed"       # fixed | atr | trailing
+    stop_win_type: str = "fixed"        # fixed | risk_reward | trailing
     buy_threshold: float = 0.2
     sell_threshold: float = -0.2
 
@@ -244,8 +246,12 @@ class ComparisonResponse(BaseModel):
 # --------------------------------------------------------------------------- #
 
 class TrialResultOut(BaseModel):
+    stop_loss_type: str = "fixed"
     stop_loss: float
+    stop_win_type: str = "fixed"
     stop_win: float
+    stop_loss_label: str = ""
+    stop_win_label: str = ""
     buy_threshold: float
     sell_threshold: float
     pnl: float
@@ -272,8 +278,11 @@ class OptimiseResponse(BaseModel):
     full_data_start: str                  # first date available for /backtest/run
     full_data_end: str                    # last date available for /backtest/run
     best: TrialResultOut
-    top_trials: List[TrialResultOut]
+    top_trials: List[TrialResultOut]         # top 10 by P&L (incl. buy/sell thresholds)
     all_trials: List[TrialResultOut]
-    pnl_grid_x: List[float]                 # stop_win values
-    pnl_grid_y: List[float]                 # stop_loss values
-    pnl_grid_z: List[List[Optional[float]]]  # P&L at (sl, sw) for best buy/sell thresholds
+    # Heatmap for the single (buy, sell) pair that produced the best P&L.
+    heatmap_buy_threshold: float
+    heatmap_sell_threshold: float
+    pnl_grid_x: List[float]                  # stop_win fixed %
+    pnl_grid_y: List[float]                  # stop_loss fixed %
+    pnl_grid_z: List[List[Optional[float]]]  # P&L at (sl, sw) for that threshold pair
